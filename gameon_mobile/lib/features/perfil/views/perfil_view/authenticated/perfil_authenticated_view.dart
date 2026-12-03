@@ -678,7 +678,7 @@ class PerfilAuthenticatedView extends StatelessWidget {
                     .select('estado')
                     .order('creado_en', ascending: false)
                     .limit(1);
-                if (rows is List && rows.isNotEmpty) {
+                if (rows.isNotEmpty) {
                   latestRejected =
                       '${rows.first['estado']}'.toLowerCase() == 'rechazada';
                 }

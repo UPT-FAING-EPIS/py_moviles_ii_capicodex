@@ -1,0 +1,115 @@
+name: Coverage
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coverage-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cobertura:
+    name: Cobertura
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: gameon_mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.4'
+          cache: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Leer revisión fija anterior a las pruebas nuevas
+        id: baseline
+        working-directory: .
+        run: |
+          python -c "import json,os; c=json.load(open('scripts/umbrales_cobertura.json')); open(os.environ['GITHUB_OUTPUT'],'a').write('ref='+c['baseline_ref']+'\n')"
+          python -c "import json,os; c=json.load(open('scripts/umbrales_cobertura.json')); open(os.environ['GITHUB_OUTPUT'],'a').write('repository='+c['baseline_repository']+'\n')"
+          cp scripts/umbrales_cobertura.json "$RUNNER_TEMP/umbrales.json"
+      - name: Verificar cálculo y bloqueo de cobertura
+        working-directory: .
+        run: python -m unittest discover -s scripts -p 'test_*.py' -v
+      - name: Descargar línea base inmutable
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.baseline.outputs.repository }}
+          ref: ${{ steps.baseline.outputs.ref }}
+          path: antes
+      - name: Medir antes de las pruebas nuevas
+        working-directory: antes/gameon_mobile
+        run: |
+          python ../../scripts/incluir_fuentes_cobertura.py .
+          flutter pub get
+          flutter test --no-pub --coverage --reporter expanded
+          python ../../scripts/cobertura_por_capa.py coverage/lcov.info --record-baseline --report-only --thresholds "$RUNNER_TEMP/umbrales.json" --output coverage --title "Cobertura anterior a las pruebas nuevas"
+          cat coverage/resumen.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Preparar aplicación actual e inventario completo
+        run: |
+          python ../scripts/incluir_fuentes_cobertura.py .
+          flutter pub get
+      - name: Ejecutar todas las pruebas con cobertura
+        run: flutter test --no-pub --coverage --reporter expanded
+      - name: Exigir cobertura por capa
+        run: |
+          cp "$RUNNER_TEMP/umbrales.json" coverage/umbrales.json
+          python ../scripts/cobertura_por_capa.py coverage/lcov.info --thresholds "$RUNNER_TEMP/umbrales.json"
+      - name: Publicar tabla en resumen
+        if: ${{ always() && hashFiles('gameon_mobile/coverage/resumen.md') != '' }}
+        run: cat coverage/resumen.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Crear HTML de cobertura
+        if: ${{ always() && hashFiles('gameon_mobile/coverage/filtrado.info') != '' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lcov
+          genhtml coverage/filtrado.info --output-directory coverage/html
+      - name: Guardar reportes y umbrales medidos
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: cobertura-gameon
+          path: |
+            gameon_mobile/coverage/
+            antes/gameon_mobile/coverage/
+          if-no-files-found: error
+
+  comentario:
+    name: Comentar cobertura en PR
+    needs: cobertura
+    if: ${{ always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: cobertura-gameon
+          path: reporte
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const path = 'reporte/gameon_mobile/coverage/resumen.md';
+            const body = fs.existsSync(path)
+              ? fs.readFileSync(path, 'utf8')
+              : '<!-- gameon-coverage -->\nNo se pudo medir la cobertura. Revise los errores del job Cobertura.';
+            const args = {...context.repo, issue_number: context.issue.number};
+            const comments = await github.paginate(github.rest.issues.listComments, args);
+            const previous = comments.find(c => c.user.type === 'Bot' && c.body.includes('<!-- gameon-coverage -->'));
+            if (previous) {
+              await github.rest.issues.updateComment({...context.repo, comment_id: previous.id, body});
+            } else {
+              await github.rest.issues.createComment({...args, body});
+            }

@@ -285,8 +285,9 @@ class PerfilViewModel extends ChangeNotifier {
     }
     if (_managerStatus != null || _managerId != null || _isAdmin) {
       if (!_isLoggingIn) _mode = AppUserMode.gestor;
-      if (_isAdmin && _profile == null && _managerStatus == null)
+      if (_isAdmin && _profile == null && _managerStatus == null) {
         _mode = AppUserMode.admin;
+      }
       notifyListeners();
     }
   }
@@ -305,8 +306,9 @@ class PerfilViewModel extends ChangeNotifier {
       params: {'p_nombre': businessName.trim(), 'p_ruc': ruc.trim()},
     );
     await _loadProfile();
-    if (_managerStatus == null)
+    if (_managerStatus == null) {
       throw StateError('No se creó la solicitud gestora');
+    }
     selectMode(AppUserMode.gestor);
   }
 
